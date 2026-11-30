@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+# secrets
+.env
+.env.*
+!.env.example
+# local uploaded media
+storage/
+# test artefacts
+playwright-report/
+test-results/
+tests/e2e/screenshots/

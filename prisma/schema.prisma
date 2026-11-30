@@ -1,0 +1,513 @@
+// Queen of the Crown — relational data model (PostgreSQL)
+// Money is ALWAYS stored as integer cents (ZAR). Never floats.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Identity & access ─────────────────────────────
+
+enum Role {
+  CUSTOMER
+  STAFF // can manage orders & inventory, not settings/users/prices
+  ADMIN // full store management
+}
+
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique // stored lower-cased
+  passwordHash     String
+  name             String
+  phone            String?
+  role             Role      @default(CUSTOMER)
+  emailVerifiedAt  DateTime?
+  disabledAt       DateTime?
+  failedLoginCount Int       @default(0)
+  lockedUntil      DateTime?
+  lastLoginAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  sessions           Session[]
+  tokens             AuthToken[]
+  addresses          Address[]
+  orders             Order[]
+  auditLogs          AuditLog[]
+  inventoryMovements InventoryMovement[]
+  orderNotes         OrderNote[]
+  statusChanges      OrderStatusHistory[]
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+/// Opaque server-side sessions. Only a SHA-256 hash of the cookie token is stored.
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  userAgent  String?
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+enum AuthTokenType {
+  PASSWORD_RESET
+  EMAIL_VERIFICATION
+}
+
+/// Single-use tokens (password reset, email verification). Hash only.
+model AuthToken {
+  id        String        @id @default(cuid())
+  type      AuthTokenType
+  tokenHash String        @unique
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([userId, type])
+}
+
+/// Fixed-window rate limiting persisted in Postgres so it works across
+/// multiple serverless instances.
+model RateLimitBucket {
+  key         String   @id
+  count       Int
+  windowStart DateTime
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+enum Province {
+  EASTERN_CAPE
+  FREE_STATE
+  GAUTENG
+  KWAZULU_NATAL
+  LIMPOPO
+  MPUMALANGA
+  NORTH_WEST
+  NORTHERN_CAPE
+  WESTERN_CAPE
+}
+
+model Address {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label      String?
+  fullName   String
+  phone      String
+  line1      String
+  line2      String?
+  suburb     String
+  city       String
+  province   Province
+  postalCode String
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ───────────────────────────── Catalogue ─────────────────────────────
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?
+  imageUrl    String?
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  products    Product[]
+
+  @@index([isActive, sortOrder])
+}
+
+enum HairTexture {
+  STRAIGHT
+  BODY_WAVE
+  DEEP_WAVE
+  WATER_WAVE
+  LOOSE_WAVE
+  CURLY
+  KINKY_CURLY
+  KINKY_STRAIGHT
+}
+
+enum ProductStatus {
+  DRAFT // not visible on storefront
+  ACTIVE // visible
+  ARCHIVED // hidden; kept for order history
+}
+
+model Product {
+  id               String        @id @default(cuid())
+  name             String
+  slug             String        @unique
+  shortDescription String?
+  description      String
+  categoryId       String
+  category         Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  texture          HairTexture
+  origin           String? // e.g. Brazilian, Peruvian, Vietnamese
+  hairType         String? // e.g. 100% Virgin Human Hair
+  status           ProductStatus @default(DRAFT)
+  isAvailable      Boolean       @default(true) // manual on/off switch
+  isFeatured       Boolean       @default(false)
+  isBestSeller     Boolean       @default(false)
+  seoTitle         String?
+  seoDescription   String?
+  /// Denormalised lowest active variant price (for sorting/filtering). Maintained by the product service.
+  priceFromCents   Int           @default(0)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  archivedAt       DateTime?
+
+  images     ProductImage[]
+  variants   ProductVariant[]
+  orderItems OrderItem[]
+
+  @@index([status, isAvailable])
+  @@index([categoryId])
+  @@index([texture])
+  @@index([isFeatured])
+  @@index([isBestSeller])
+  @@index([createdAt])
+  @@index([priceFromCents])
+}
+
+model ProductImage {
+  id         String   @id @default(cuid())
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  url        String
+  storageKey String // provider key (local path key or Cloudinary public_id)
+  alt        String
+  width      Int
+  height     Int
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([productId, sortOrder])
+}
+
+/// A purchasable SKU. Inventory lives here:
+///   available = stockOnHand - reserved
+/// Stock is RESERVED when an order is submitted, DEDUCTED from stockOnHand
+/// when the order ships, and RELEASED if the order is cancelled before shipping.
+model ProductVariant {
+  id                  String   @id @default(cuid())
+  productId           String
+  product             Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku                 String   @unique
+  lengthInches        Int?
+  colour              String?
+  bundleSize          Int? // number of bundles in a deal; null = single unit
+  label               String? // optional human label override
+  priceCents          Int
+  compareAtPriceCents Int?
+  stockOnHand         Int      @default(0)
+  reserved            Int      @default(0)
+  lowStockThreshold   Int      @default(3)
+  isActive            Boolean  @default(true)
+  sortOrder           Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  movements  InventoryMovement[]
+  orderItems OrderItem[]
+
+  @@index([productId])
+  @@index([lengthInches])
+  @@index([priceCents])
+}
+
+enum InventoryReason {
+  INITIAL_STOCK
+  RESTOCK
+  MANUAL_INCREASE
+  MANUAL_DECREASE
+  DAMAGED
+  ORDER_RESERVED
+  ORDER_RELEASED
+  ORDER_FULFILLED
+}
+
+/// Append-only stock ledger.
+model InventoryMovement {
+  id            String          @id @default(cuid())
+  variantId     String
+  variant       ProductVariant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  reason        InventoryReason
+  onHandDelta   Int             @default(0)
+  reservedDelta Int             @default(0)
+  onHandAfter   Int
+  reservedAfter Int
+  note          String?
+  orderId       String?
+  order         Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  actorId       String?
+  actor         User?           @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt     DateTime        @default(now())
+
+  @@index([variantId, createdAt])
+  @@index([orderId])
+}
+
+// ───────────────────────────── Orders ─────────────────────────────
+
+enum OrderStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+  PROCESSING
+  READY_FOR_DISPATCH
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  NOT_REQUIRED_YET // order-request mode: no online payment taken
+  AWAITING_PAYMENT
+  PAID
+  PARTIALLY_REFUNDED
+  REFUNDED
+  FAILED
+}
+
+model Order {
+  id            String        @id @default(cuid())
+  reference     String        @unique // e.g. QOC-261124-7KQ4ZP
+  viewTokenHash String        @unique // hash of secret used for confirmation link
+  userId        String?
+  user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  status        OrderStatus   @default(PENDING_CONFIRMATION)
+  paymentStatus PaymentStatus @default(NOT_REQUIRED_YET)
+  paymentMethod String        @default("order_request")
+
+  // Customer snapshot (guest or registered)
+  customerName  String
+  customerEmail String
+  customerPhone String
+
+  // Delivery snapshot
+  addressLine1 String
+  addressLine2 String?
+  suburb       String
+  city         String
+  province     Province
+  postalCode   String
+  customerNote String?
+
+  currency         String @default("ZAR")
+  subtotalCents    Int
+  deliveryFeeCents Int    @default(0)
+  discountCents    Int    @default(0)
+  totalCents       Int
+
+  courier        String?
+  trackingNumber String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  confirmedAt DateTime?
+  shippedAt   DateTime?
+  deliveredAt DateTime?
+  cancelledAt DateTime?
+
+  items        OrderItem[]
+  notes        OrderNote[]
+  history      OrderStatusHistory[]
+  movements    InventoryMovement[]
+  transactions PaymentTransaction[]
+  couponId     String?
+  coupon       Coupon?              @relation(fields: [couponId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([customerEmail])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+/// Line items snapshot name, SKU and price at time of purchase.
+model OrderItem {
+  id             String          @id @default(cuid())
+  orderId        String
+  order          Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String?
+  product        Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variantId      String?
+  variant        ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  productName    String
+  variantLabel   String
+  sku            String
+  imageUrl       String?
+  unitPriceCents Int
+  quantity       Int
+  lineTotalCents Int
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([variantId])
+}
+
+model OrderStatusHistory {
+  id         String       @id @default(cuid())
+  orderId    String
+  order      Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  note       String? // customer-visible note
+  actorId    String?
+  actor      User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt  DateTime     @default(now())
+
+  @@index([orderId, createdAt])
+}
+
+/// Internal staff notes — never shown to customers.
+model OrderNote {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+}
+
+// ───────────────────────────── Future: coupons & payments ─────────────────────────────
+
+enum CouponType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+/// Future functionality — schema only, not yet exposed at checkout.
+model Coupon {
+  id            String     @id @default(cuid())
+  code          String     @unique
+  type          CouponType
+  value         Int // percentage points or cents
+  minOrderCents Int?
+  usageLimit    Int?
+  timesUsed     Int        @default(0)
+  startsAt      DateTime?
+  endsAt        DateTime?
+  isActive      Boolean    @default(false)
+  createdAt     DateTime   @default(now())
+  orders        Order[]
+}
+
+enum PaymentTransactionStatus {
+  INITIATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+/// Future functionality — records provider-verified payment events.
+/// An order may only become PAID after server-side verification with the provider.
+model PaymentTransaction {
+  id                String                   @id @default(cuid())
+  orderId           String
+  order             Order                    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  provider          String // payfast | paystack | yoco | peach | eft
+  providerReference String?
+  status            PaymentTransactionStatus
+  amountCents       Int
+  refundedCents     Int                      @default(0)
+  currency          String                   @default("ZAR")
+  rawPayload        Json?
+  verifiedAt        DateTime?
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  @@unique([provider, providerReference])
+  @@index([orderId])
+}
+
+// ───────────────────────────── Content, marketing, settings, audit ─────────────────────────────
+
+model Testimonial {
+  id        String   @id @default(cuid())
+  author    String
+  location  String?
+  quote     String
+  rating    Int      @default(5)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model NewsletterSubscriber {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  unsubscribeToken String    @unique
+  createdAt        DateTime  @default(now())
+  unsubscribedAt   DateTime?
+}
+
+/// Singleton row (id = "store").
+model StoreSettings {
+  id                         String   @id @default("store")
+  storeName                  String   @default("Queen of the Crown")
+  contactEmail               String?
+  contactPhone               String?
+  whatsappNumber             String?
+  orderNotificationEmail     String?
+  deliveryFeeCents           Int      @default(15000)
+  freeDeliveryThresholdCents Int?     @default(250000)
+  defaultLowStockThreshold   Int      @default(3)
+  heroImageUrl               String?
+  /// "Step inside" boutique interior photo (store photography slot)
+  boutiqueImageUrl           String?
+  /// Brand-story photo (store photography slot)
+  storyImageUrl              String?
+  heroHeadline               String   @default("Wear Your Crown")
+  heroSubheadline            String   @default("Luxury virgin hair, wigs and bundles — crafted for queens who refuse to blend in.")
+  announcement               String?  @default("Complimentary delivery on orders over R2 500 across South Africa")
+  instagramUrl               String?
+  tiktokUrl                  String?
+  facebookUrl                String?
+  orderInstructions          String?  @default("Thank you for your order! Our team will contact you within 24 hours to confirm availability, delivery and payment arrangements.")
+  updatedAt                  DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action     String // e.g. product.update, order.status_change
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipHash     String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+}

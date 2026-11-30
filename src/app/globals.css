@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+/* ─── Queen of the Crown design tokens ─── */
+@theme {
+  --color-onyx: #120d10;
+  --color-ink: #1f181b;
+  --color-plum: #3b1d2a;
+  --color-plum-deep: #24111a;
+  --color-ivory: #faf6f1;
+  --color-cream: #f3ece3;
+  --color-sand: #eadfce;
+  --color-champagne: #e9d6b4;
+  --color-gold: #c6a26b;
+  --color-gold-light: #e8cf9f;
+  --color-gold-deep: #8a6a35; /* AA-compliant gold for text on light backgrounds */
+  --color-blush: #ecd2cc;
+  --color-rose: #b9807b;
+  --color-rose-deep: #8e4f4b;
+  --color-muted: #6f625c;
+  --color-success: #2f6b4f;
+  --color-danger: #a3322f;
+  --color-warning: #9a6a12;
+
+  --font-display: "Cormorant Garamond", ui-serif, Georgia, serif;
+  --font-sans: "Manrope Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --ease-luxe: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-shimmer: shimmer 2.6s linear infinite;
+  --animate-float: float 7s ease-in-out infinite;
+  --animate-marquee: marquee 38s linear infinite;
+  --animate-crown: crown-pulse 1.6s ease-in-out infinite;
+
+  @keyframes shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+  @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+  @keyframes marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+  @keyframes crown-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.96); } 50% { opacity: 1; transform: scale(1); } }
+}
+
+@layer base {
+  html { scroll-behavior: smooth; -webkit-tap-highlight-color: transparent; }
+  body { @apply bg-ivory text-ink font-sans antialiased; font-feature-settings: "ss01"; }
+  h1, h2, h3, h4 { @apply font-display font-medium tracking-tight; }
+  /* Cormorant defaults to old-style figures; prices and stats need lining numerals */
+  h1, h2, h3, h4, .font-display { font-feature-settings: "lnum" 1, "pnum" 1; }
+  ::selection { background: var(--color-champagne); color: var(--color-onyx); }
+  :focus-visible { outline: 2px solid var(--color-gold-deep); outline-offset: 3px; }
+  input, select, textarea { font-size: 16px; } /* prevents iOS zoom on focus */
+}
+
+@layer components {
+  .container-luxe { @apply mx-auto w-full max-w-7xl px-5 sm:px-8; }
+  .eyebrow { @apply text-[0.7rem] font-semibold uppercase tracking-[0.32em] text-gold-deep; }
+  .text-gold-gradient {
+    background: linear-gradient(100deg, #8a6a35 0%, #e8cf9f 30%, #c6a26b 50%, #f3e2c2 70%, #8a6a35 100%);
+    background-size: 200% auto;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .shimmer-gold { animation: var(--animate-shimmer); }
+  .skeleton {
+    background: linear-gradient(90deg, var(--color-cream) 0%, #fff 50%, var(--color-cream) 100%);
+    background-size: 200% 100%; animation: var(--animate-shimmer);
+  }
+  .divider-gold { height: 1px; background: linear-gradient(90deg, transparent, var(--color-gold), transparent); }
+  .field-input {
+    @apply w-full rounded-none border border-sand bg-white px-4 py-3 text-ink placeholder:text-muted/60 transition-colors duration-200 focus:border-gold-deep focus:outline-none focus:ring-1 focus:ring-gold-deep disabled:opacity-60;
+  }
+  .field-input[aria-invalid="true"] { @apply border-danger ring-1 ring-danger; }
+  .admin-input { @apply w-full rounded-md border border-sand bg-white px-3 py-2 text-sm text-ink focus:border-gold-deep focus:outline-none focus:ring-1 focus:ring-gold-deep; }
+  .admin-card { @apply rounded-xl border border-sand/80 bg-white p-5 shadow-[0_1px_2px_rgba(18,13,16,0.04)]; }
+}
+
+/* Respect reduced-motion preferences globally */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ─── Immersive layer ─── */
+html.lenis, html.lenis body { height: auto; }
+.lenis.lenis-smooth { scroll-behavior: auto !important; }
+.lenis.lenis-stopped { overflow: hidden; }
+@media (pointer: fine) {
+  html.has-custom-cursor, html.has-custom-cursor a, html.has-custom-cursor button, html.has-custom-cursor [data-cursor] { cursor: none; }
+  html.has-custom-cursor input, html.has-custom-cursor textarea, html.has-custom-cursor select { cursor: auto; }
+}
+@keyframes grain { 0%,100% { transform: translate(0,0) } 20% { transform: translate(-5%,4%) } 40% { transform: translate(4%,-6%) } 60% { transform: translate(-3%,7%) } 80% { transform: translate(6%,-2%) } }
+.grain { animation: grain 0.9s steps(5) infinite; }
+@media (prefers-reduced-motion: reduce) { .grain { animation: none; } }
+
+html.qotc-entered .qotc-preloader { display: none; }
